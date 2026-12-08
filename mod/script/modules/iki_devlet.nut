@@ -9,12 +9,16 @@
 //   3. Faction 2's neighbours and everyone else play while faction 2 is local.
 //   4. The new year starts with faction 2 local: its empty turn is ended automatically, control goes back
 //      to faction 1 at its own slot (control + save + load), frozen factions are released.
+//   Every REORDER_EVERY turns, at the start of faction 1's turn, the Lua half recomputes the
+//   neighbour groups and the turn order (borders move after conquests).
 // State lives in event counters (iki_p1, iki_p2, iki_g_<id>, iki_tur, iki_gecis, iki_basla), so it survives saves.
+
+local REORDER_EVERY = 5            // kac turda bir sira yeniden kurulsun
 
 local T = null, E = null          // isimler sayaclardan cozulur
 local TGROUP = []
 local SAVE = "iki_devlet_gecis"
-local state = { ticks = 0, done = null, saveAt = 0, tries = 0, logged = {}, endPending = -1, endTries = 0 }
+local state = { gver = -1, ticks = 0, done = null, saveAt = 0, tries = 0, logged = {}, endPending = -1, endTries = 0 }
 
 local function log(s) { println("iki_devlet: " + s) }
 local function camp() {
@@ -33,6 +37,16 @@ local function fz(c, name, v) { try { local f = c.factionByName(name); if (f != 
 
 local function turn() { return getC("iki_tur") }
 
+local function maybeReorder() {
+    // yilin guvenli ani: 1. devlet yerel, o yil henuz baska kimse oynamadi
+    local tn = turn()
+    if (tn > 0 && tn % REORDER_EVERY == 0 && getC("iki_sira_tur") != tn) {
+        setC("iki_sira_tur", tn)
+        setC("iki_yeniden_sirala", 1)
+        log("tur " + tn + ": sira yeniden kurulacak")
+    }
+}
+
 local function resolve(c) {
     local p1 = getC("iki_p1"), p2 = getC("iki_p2")
     if (p1 <= 0 || p2 <= 0) { T = null; E = null; return false }
@@ -42,8 +56,9 @@ local function resolve(c) {
     try { n1 = f1.name } catch (x) {}
     try { n2 = f2.name } catch (x) {}
     if (n1 == null || n2 == null) return false
-    if (T != n1 || E != n2) {
-        T = n1; E = n2; TGROUP = []
+    local gv = getC("iki_g_ver")
+    if (T != n1 || E != n2 || gv != state.gver) {
+        T = n1; E = n2; TGROUP = []; state.gver = gv
         for (local i = 0; i < 64; i++) {
             if (getC("iki_g_" + i) == 1) {
                 local g = c.factionById(i)
@@ -142,11 +157,16 @@ local function tick(...) {
         if (t.isPlayerControlled == 0) return          // donuk tekrar sirasi
         state.tries++
         local r = cmd("control", T)
-        if (r == "err: player faction is already the target faction") { state.done = T + turn(); state.tries = 0; return }
+        if (r == "err: player faction is already the target faction") {
+            state.done = T + turn(); state.tries = 0
+            maybeReorder()
+            return
+        }
         log("tur " + turn() + " slot " + c.factionTurnIndex + ": " + T + " sirasi -> control: '" + r + "'")
         if (r != "") return
         e.isPlayerControlled = 1
         try { e.aiFrozen = 0 } catch (x) {}
+        maybeReorder()                                   // kayittan once: yeni sira kayda girsin
         scmd("enable_entire_ui"); scmd("enable_cursor")
         state.done = T + turn(); state.tries = 0; state.saveAt = state.ticks + 150
     } catch (x) { if (!("tick" in state.logged)) { state.logged.tick <- 1; log("tick ERROR " + x) } }
