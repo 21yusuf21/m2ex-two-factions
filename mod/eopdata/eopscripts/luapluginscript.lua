@@ -4,6 +4,7 @@
 --   [1. devlet, ona yakin devletler..., 2. devlet, ona yakin devletler..., digerleri..., asiler]
 -- Yakinlik: iki devletin sehirlerine olan en kisa mesafe (R kare icinde olanlar).
 -- Secim olay sayaclarina yazilir (iki_p1, iki_p2, iki_g_<id>); Squirrel modulu bunlari okur.
+-- Squirrel modulu her REORDER_EVERY turda iki_yeniden_sirala=1 yapar; o zaman sira yeniden kurulur.
 
 local R = 60            -- yakinlik siniri (harita karesi)
 local reported = {}
@@ -116,6 +117,7 @@ local function applyOrder(c, p1, p2)
     setC("iki_p2", p2.factionID + 1)
     for _, f in ipairs(list) do setC("iki_g_" .. f.factionID, 0) end
     for _, f in ipairs(g1) do setC("iki_g_" .. f.factionID, 1) end
+    setC("iki_g_ver", getC("iki_g_ver") + 1)
     local names = {}
     for _, f in ipairs(factions(c)) do names[#names + 1] = f.name end
     log("yeni sira: " .. table.concat(names, ", "))
@@ -136,7 +138,19 @@ function draw(pDevice)
         local nf = 0
         pcall(function() nf = c.numberOfFactions or 0 end)
         if nf == 0 then why("numberOfFactions=0"); return end
-        if getC("iki_p2") > 0 then why("zaten secildi p2=" .. getC("iki_p2")); return end
+        if getC("iki_p2") > 0 then
+            if getC("iki_yeniden_sirala") == 1 then
+                setC("iki_yeniden_sirala", 0)
+                local p1, p2 = nil, nil
+                for _, f in ipairs(factions(c)) do
+                    if f.factionID == getC("iki_p1") - 1 then p1 = f end
+                    if f.factionID == getC("iki_p2") - 1 then p2 = f end
+                end
+                if p1 ~= nil and p2 ~= nil then log("sira yeniden kuruluyor"); applyOrder(c, p1, p2)
+                else log("yeniden siralama: devlet bulunamadi") end
+            end
+            why("zaten secildi p2=" .. getC("iki_p2")); return
+        end
         if getC("iki_kapali") > 0 then why("kapali"); return end
         local p1 = playerFaction(c)
         if p1 == nil then why("oyuncu devleti bulunamadi (" .. #factions(c) .. " devlet)"); return end
