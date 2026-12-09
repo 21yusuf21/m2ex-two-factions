@@ -155,10 +155,10 @@ function draw(pDevice)
         local p1 = playerFaction(c)
         if p1 == nil then why("oyuncu devleti bulunamadi (" .. #factions(c) .. " devlet)"); return end
         ImGui.SetNextWindowPos(20, 140, ImGuiCond.FirstUseEver)
-        local open, shouldDraw = ImGui.Begin("Ikinci devlet##kgcm", true, ImGuiWindowFlags.AlwaysAutoResize)
+        local open, shouldDraw = ImGui.Begin("Second faction##kgcm", true, ImGuiWindowFlags.AlwaysAutoResize)
         if shouldDraw then
-            ImGui.Text("1. devlet: " .. tostring(p1.name))
-            ImGui.Text("Ikinci devleti sec:")
+            ImGui.Text("First faction: " .. tostring(p1.name))
+            ImGui.Text("Choose the second faction:")
             for _, f in ipairs(factions(c)) do
                 if f.factionID ~= p1.factionID and f.name ~= "slave" and (f.settlementsNum or 0) > 0 then
                     if ImGui.Button(f.name .. "##s" .. f.factionID, 180, 22) then
@@ -168,7 +168,7 @@ function draw(pDevice)
                 end
             end
             ImGui.Text(" ")
-            if ImGui.Button("Tek devlet oyna##kapali", 180, 22) then setC("iki_kapali", 1); log("tek devlet secildi") end
+            if ImGui.Button("Play a single faction##kapali", 180, 22) then setC("iki_kapali", 1); log("tek devlet secildi") end
         end
         ImGui.End()
     end)
@@ -176,4 +176,239 @@ function draw(pDevice)
         reported.draw = true
         log("draw HATA: " .. tostring(err))
     end
+end
+
+---------------------------------------------------------------------------------------------
+-- KARA VEBA: dogudan batiya yayilir; her sehirde toplam 5 tur surer, sonra bir daha tutmaz.
+---------------------------------------------------------------------------------------------
+local VEBA_BASLA = 55      -- ilk dogu sehirlerinin hastalandigi tur
+local VEBA_YAYILMA = 12    -- en dogudan en batiya kac turda ulasir
+local VEBA_SURE = 5        -- her sehirde kac tur
+
+local function allSettlements(c)
+    local out = {}
+    for _, f in ipairs(factions(c)) do
+        pcall(function()
+            for i = 0, (f.settlementsNum or 0) - 1 do
+                local s = f:getSettlement(i)
+                if s ~= nil then out[#out + 1] = s end
+            end
+        end)
+    end
+    return out
+end
+
+local function isPlagued(s)
+    local v = nil
+    pcall(function() v = s.plagued end)
+    if v == nil then pcall(function() v = s.isPlagued end) end
+    return v == true or (type(v) == "number" and v ~= 0)
+end
+local function setPlague(s, on)
+    local ok = pcall(function() s.plagued = on and 1 or 0 end)
+    if not ok then ok = pcall(function() s.plagued = on end) end
+    if not ok then ok = pcall(function() s.isPlagued = on and 1 or 0 end) end
+    return ok
+end
+
+local function vebaTur(c)
+    local turn = c.turnNumber or 0
+    if turn < VEBA_BASLA or turn > VEBA_BASLA + VEBA_YAYILMA + VEBA_SURE + 2 then return end
+    if getC("veba_son_tur") == turn + 1 then return end      -- bu tur islendi
+    setC("veba_son_tur", turn + 1)
+    local list = allSettlements(c)
+    if getC("veba_maxx") == 0 then
+        local mx, mn = -1, 100000
+        for _, s in ipairs(list) do
+            if s.xCoord > mx then mx = s.xCoord end
+            if s.xCoord < mn then mn = s.xCoord end
+        end
+        setC("veba_maxx", mx + 1); setC("veba_minx", mn + 1)
+        log("veba basladi: x " .. mn .. " .. " .. mx .. ", " .. #list .. " sehir")
+    end
+    local mx, mn = getC("veba_maxx") - 1, getC("veba_minx") - 1
+    local span = math.max(1, mx - mn)
+    local yeni, biten = 0, 0
+    for _, s in ipairs(list) do
+        local key = "veba_" .. s.xCoord .. "_" .. s.yCoord
+        local st = getC(key)
+        local plan = VEBA_BASLA + math.floor((mx - s.xCoord) / span * VEBA_YAYILMA)
+        if st == 0 then
+            if turn >= plan or isPlagued(s) then
+                if not isPlagued(s) then setPlague(s, true) end
+                setC(key, 1); yeni = yeni + 1
+            end
+        elseif st > 0 then
+            if st >= VEBA_SURE then setPlague(s, false); setC(key, -1); biten = biten + 1
+            else setC(key, st + 1); if not isPlagued(s) then setPlague(s, true) end end
+        elseif st < 0 and isPlagued(s) then
+            setPlague(s, false)                               -- 5 turunu doldurmus: tekrar tutmaz
+        end
+    end
+    if yeni > 0 or biten > 0 then log("veba tur " .. turn .. ": " .. yeni .. " yeni sehir, " .. biten .. " sehir kurtuldu") end
+end
+
+---------------------------------------------------------------------------------------------
+-- SECKIN BIRIM SINIRI: her seckin birimden, devletin kalelerinin toplam carpani kadar egitilebilir.
+-- castle = 1, fortress = 2, citadel = 3 (motte & bailey ve ahsap kale = 0). Tum devletler icin.
+-- Sinir en az SECKIN_ALT (2). Sinir asilirsa yeni egitilen birim dagitilir ve parasi iade edilir. Eldeki birimlere dokunulmaz.
+---------------------------------------------------------------------------------------------
+local SECKIN = {}
+local SECKIN_ALT = 2      -- kalesi az ya da hic olmayan devletler icin alt sinir
+for _, n in ipairs({
+    "Knights Templar", "Knights Hospitaller", "Teutonic Knights", "Knights of Santiago", "Ritterbruder",
+    "Dismounted Ritterbruder", "Dismounted Templar", "Dismounted Hospitaller", "Dismounted Teutonic Knights",
+    "Marshall of the Templars", "Marshall of the Hospitallers", "Templar Confrere Knights",
+    "Varangian Guard", "Kataphractoi", "Janissary Heavy Inf", "Janissary Musketeers", "Quapukulu",
+    "Khan's Guard", "Royal Mamluks", "Khassaki", "Tabardariyya", "Hashishim", "Swiss Guard",
+    "Gothic Knights", "Dismounted Gothic Knights", "Lancers", "Polish Nobles", "Highland Nobles",
+    "Huscarls", "Dismounted Huscarls", "Tsars Guard", "Conquistadores", "Spanish Dragoons", "Cossack Musketeers",
+}) do SECKIN[n] = true end
+
+local function kaleCarpani(f)
+    local cap = 0
+    pcall(function()
+        for i = 0, (f.settlementsNum or 0) - 1 do
+            local s = f:getSettlement(i)
+            local castle = false
+            pcall(function() castle = (s.isCastle == true or s.isCastle == 1) end)
+            if castle then
+                local lv = s.level or 0                 -- 0 motte, 1 ahsap, 2 castle, 3 fortress, 4 citadel
+                if lv >= 2 then cap = cap + (lv - 1) end
+            end
+        end
+    end)
+    return cap
+end
+
+local function birimSay(f, tip)
+    local n = 0
+    pcall(function()
+        for i = 0, (f.stacksNum or 0) - 1 do
+            local st = f:getStack(i)
+            if st ~= nil then
+                for j = 0, (st.numOfUnits or 0) - 1 do
+                    local u = st:getUnit(j)
+                    if u ~= nil and u.eduEntry ~= nil and u.eduEntry.eduType == tip then n = n + 1 end
+                end
+            end
+        end
+    end)
+    return n
+end
+
+local egitimLog = false
+function onUnitTrained(eventData)
+    local ok, err = pcall(function()
+        local u = eventData.unit
+        if u == nil then if not egitimLog then egitimLog = true; log("onUnitTrained: eventData.unit yok") end; return end
+        local tip = u.eduEntry.eduType
+        if not SECKIN[tip] then return end
+        local f = eventData.faction
+        if f == nil then pcall(function() f = u.army.faction end) end
+        if f == nil then pcall(function() f = eventData.settlement.faction end) end
+        if f == nil then log("seckin birim: devlet bulunamadi (" .. tip .. ")"); return end
+        local cap, n = math.max(SECKIN_ALT, kaleCarpani(f)), birimSay(f, tip)
+        if n > cap then
+            local cost = 0
+            pcall(function() cost = u.eduEntry.recruitCost end)
+            pcall(function() f.money = f.money + cost end)
+            u:kill()
+            log("seckin sinir: " .. f.name .. " " .. tip .. " " .. n .. "/" .. cap .. " -> dagitildi, " .. cost .. " iade")
+        end
+    end)
+    if not ok then log("onUnitTrained HATA: " .. tostring(err)) end
+end
+
+-- draw() icinden turda bir veba kontrolu
+local _draw = draw
+function draw(pDevice)
+    local ok, e = pcall(function() local c = cs(); if c ~= nil and (c.numberOfFactions or 0) > 0 then vebaTur(c) end end)
+    if not ok and not reported.veba then reported.veba = true; log("veba HATA: " .. tostring(e)) end
+    _draw(pDevice)
+end
+
+---------------------------------------------------------------------------------------------
+-- KALEDEN KOYE (oyuncu butonu). Asil isi script/modules/kale_koy.nut yapar.
+-- Kendi kalendeki orduyu sec: kale KK_SURE turdur ayaktaysa "Koye donustur" butonu cikar.
+---------------------------------------------------------------------------------------------
+local KK_SURE = 10
+local KK_BEDEL = 5000
+local function kkSecili()
+    local ch = nil
+    pcall(function() ch = M2TW.selectionInfo.selectedCharacter end)
+    if ch == nil then pcall(function() ch = M2TW.uiCardManager.selectedCharacter end) end
+    return ch
+end
+local kkSon = ""
+local function kkKonum()
+    -- once secili kale (kaleye tiklaninca), yoksa secili karakter
+    local k = nil
+    pcall(function() k = M2TW.uiCardManager.selectedFort end)
+    if k == nil then pcall(function() k = M2TW.selectionInfo.selectedFort end) end
+    if k ~= nil then
+        local x, y = nil, nil
+        pcall(function() x = k.xCoord; y = k.yCoord end)
+        if x == nil then pcall(function() x = k.x; y = k.y end) end
+        local fid = nil
+        pcall(function() fid = k.faction.factionID end)
+        if fid == nil then pcall(function() fid = k.ownerFaction.factionID end) end
+        if x ~= nil then return x, y, "kale", fid end
+    end
+    local ch = kkSecili()
+    if ch ~= nil then
+        local x, y = nil, nil
+        pcall(function() x = ch.xCoord; y = ch.yCoord end)
+        local fid = nil
+        pcall(function() fid = ch.faction.factionID end)
+        if fid == nil then pcall(function() fid = ch.armyLeaded.faction.factionID end) end
+        if x ~= nil then return x, y, "karakter", fid end
+    end
+    return nil
+end
+local function kkPencere(c)
+    local x, y, ne, kfid = kkKonum()
+    if x == nil then return end
+    local v = getC("kk_" .. x .. "_" .. y)
+    local sahip = getC("kko_" .. x .. "_" .. y)
+    if sahip == 0 and kfid ~= nil then sahip = kfid + 1 end
+    local yerel = playerFaction(c)
+    local sec = ne .. " " .. x .. "," .. y .. " kk=" .. v .. " sahip=" .. sahip .. " yerel=" .. tostring(yerel and yerel.factionID)
+    if sec ~= kkSon then kkSon = sec; log("kale_koy secim: " .. sec) end
+    if v == 0 or yerel == nil or sahip ~= yerel.factionID + 1 then return end
+    local f = yerel
+    local yas = getC("kk_tur") - (v - 1)
+    ImGui.SetNextWindowPos(20, 300, ImGuiCond.FirstUseEver)
+    local open, shouldDraw = ImGui.Begin("Fort##kgcmkk", true, ImGuiWindowFlags.AlwaysAutoResize)
+    if shouldDraw then
+        if getC("kkh_" .. x .. "_" .. y) == 1 then
+            ImGui.Text("No valid castle site near this fort.")
+        elseif yas >= KK_SURE then
+            ImGui.Text("This fort has stood for " .. yas .. " turns.")
+            ImGui.Text("Cost: " .. KK_BEDEL .. " florins")
+            local para = 0
+            pcall(function() para = f.money end)
+            if para >= KK_BEDEL then
+                if ImGui.Button("Convert to castle##kk", 180, 22) then
+                    setC("kk_istek_x", x + 1); setC("kk_istek_y", y + 1)
+                    log("kale_koy istek: " .. x .. "," .. y)
+                end
+            else
+                ImGui.Text("Not enough florins.")
+            end
+        else
+            ImGui.Text("Can become a castle in " .. (KK_SURE - yas) .. " turn(s).")
+        end
+    end
+    ImGui.End()
+end
+local _draw3 = draw
+function draw(pDevice)
+    _draw3(pDevice)
+    local ok, e = pcall(function()
+        local c = cs()
+        if c == nil or (c.numberOfFactions or 0) == 0 then return end
+        kkPencere(c)
+    end)
+    if not ok and not reported.kk then reported.kk = true; log("kale_koy HATA: " .. tostring(e)) end
 end
