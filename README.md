@@ -1,5 +1,8 @@
 # M2EX: two human factions in single player, with defensive battles you can fight
 
+Plus three optional extras, tuned for KGCM: forts that become castles, a Black Death wave,
+and an elite unit cap. See [Extras](#extras-tuned-for-kgcm).
+
 Medieval II: Total War (M2EX) autoresolves every AI-turn battle against a human faction when
 a campaign has more than one human player. This also happens in hotseat. So in a shared
 campaign you can never fight your own defensive battles.
@@ -41,7 +44,15 @@ Copy the folders from `mod/` into your mod folder (for KGCM: `mods/kgcm/`):
 
 ```
 mods/<yourmod>/script/modules/iki_devlet.nut
+mods/<yourmod>/script/modules/kale_koy.nut          (extra: forts to castles)
 mods/<yourmod>/eopdata/eopscripts/luapluginscript.lua
+```
+
+`kale_koy.nut` also needs 100 settlement names in the mod's text files, or the game crashes
+when a fort is converted. Run this once, with the game closed:
+
+```
+python tools/add_settlement_names.py "<game>/mods/<yourmod>/data/text"
 ```
 
 If your mod already has a `luapluginscript.lua`, merge the two files. Do not overwrite yours.
@@ -56,8 +67,8 @@ campaign_map_speed_up = 1
 ## Use
 
 1. Start a **single-player** campaign with your first faction.
-2. On the campaign map, pick the second faction in the **"Ikinci devlet"** window.
-   **"Tek devlet oyna"** turns the system off for that campaign.
+2. On the campaign map, pick the second faction in the **"Second faction"** window.
+   **"Play a single faction"** turns the system off for that campaign.
 3. Play as usual. A short loading screen appears each time control switches between your factions.
 
 ## Known limits
@@ -69,6 +80,49 @@ campaign_map_speed_up = 1
   processed twice a year.
 - The save `iki_devlet_gecis.sav` is overwritten at every switch.
 - The script writes `iki_devlet:` lines to `system.log.txt`.
+
+## Extras (tuned for KGCM)
+
+These live in the same `luapluginscript.lua` and in `kale_koy.nut`. Each one is independent of the
+two-faction system. Their settings are constants at the top of each section.
+
+### Forts become castles (`kale_koy.nut`)
+
+- A fort that stands for **10 turns** (`SURE`) can be turned into the lowest castle level
+  (motte and bailey) for **5000 florins** (`BEDEL`).
+- Select your fort or the army inside it: a **"Fort"** window shows the turns left, then a
+  **"Convert to castle"** button.
+- The script moves the garrison out, removes the fort, founds the castle and moves the
+  garrison back in.
+- The castle is placed on the nearest valid tile within 3 tiles. Region borders, rivers,
+  cliffs, dense forest and tiles next to another settlement or fort are skipped.
+- It starts with 400 population (`KOY_NUFUS`) and grows to a citadel the normal way.
+- The AI converts its own forts too: at most one per faction per turn, only 8 or more tiles
+  (`AI_UZAK`) from any settlement, and only if it can pay. This fills empty land such as the
+  Russian steppe.
+- In a region owned by someone else the castle is a secondary settlement. The region's owner
+  does not change.
+- Road building is disabled in these castles. The game's roads only link the main settlements
+  of regions, and a road built here would only upgrade the region's road. M2EX has no call that
+  creates a new road.
+- Forts are counted from the turn the script first sees them, so after loading an older save the
+  10 turns start again.
+
+### Black Death wave
+
+- Starts at turn 55 (`VEBA_BASLA`) in the easternmost settlements.
+- Moves west across the map in 12 turns (`VEBA_YAYILMA`).
+- Each settlement is plagued for 5 turns (`VEBA_SURE`) and is not infected again.
+
+### Elite unit cap
+
+- Each listed elite unit (`SECKIN`, a KGCM unit list) may be trained as many times as the
+  faction's castles allow: castle 1, fortress 2, citadel 3, summed over all castles.
+- Every faction may train at least 2 of each (`SECKIN_ALT`), so small or castle-less factions are
+  not shut out.
+- A unit trained over the cap is disbanded at once and its cost refunded. Units already in the
+  field are never touched.
+- Applies to the AI too.
 
 ---
 
@@ -84,3 +138,12 @@ Kullanım:
 - Haritadaki "Ikinci devlet" penceresinden ikinci devleti seçin.
 - Kontrol bir devletten diğerine geçerken her seferinde kısa bir yükleme ekranı çıkar.
 - Sınırlar değiştiği için tur sırası her 5 turda bir yeniden kurulur (`iki_devlet.nut` içindeki `REORDER_EVERY`).
+
+Ekler (KGCM'ye göre ayarlı):
+- **Kaleden kaleye:** Haritada 10 tur ayakta kalan bir kale 5000 florine en düşük seviye kaleye
+  (motte and bailey) dönüştürülebilir. Nüfusla citadel'e kadar büyür. AI da kendi kalelerini
+  dönüştürür. Bu kalelerde yol inşası kapalıdır. Kurulumdan önce `tools/add_settlement_names.py`
+  bir kez çalıştırılmalı, yoksa dönüşümde oyun çöker.
+- **Kara Veba:** 55. turda en doğudaki şehirlerde başlar, 12 turda batıya ulaşır, her şehirde 5 tur sürer.
+- **Seçkin birim sınırı:** Her seçkin birimden kalelerin toplamı kadar (castle 1, fortress 2, citadel 3),
+  ama en az 2 tane eğitilebilir. Fazlası dağıtılır, parası iade edilir. AI için de geçerlidir.
